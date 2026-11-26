@@ -40,6 +40,11 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['codigoPareamento'])
         && request.resource.data.codigoPareamento is string
         && request.resource.data.codigoPareamento.size() == 16;
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'nome', 'telefone', 'descricao', 'fotoUrl'
+        ]);
       allow delete: if signedIn()
         && request.auth.uid == userId
         && resource.data.uid == userId;
