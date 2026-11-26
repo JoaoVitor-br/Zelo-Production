@@ -2,7 +2,8 @@ import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth, getReactNativePersistence, initializeAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import { Platform } from 'react-native';
-import { getStorage } from 'firebase/storage';
+import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
+import { File, UploadType } from 'expo-file-system';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 
@@ -38,6 +39,56 @@ export const auth = initializeFirebaseAuth();
 export const db = getFirestore(app);
 export const storage = getStorage(app);
 
+export async function uploadImageToStorage(uri, objectPath, contentType = 'image/jpeg') {
+  const storageRef = ref(storage, objectPath);
+
+  if (Platform.OS === 'web') {
+    const response = await fetch(uri);
+    const blob = await response.blob();
+    await uploadBytes(storageRef, blob, { contentType });
+  } else {
+    if (!auth.currentUser) {
+      const error = new Error('Entre na sua conta para enviar a imagem.');
+      error.code = 'storage/unauthenticated';
+      throw error;
+    }
+
+    const bucket = app.options.storageBucket;
+    if (!bucket) {
+      const error = new Error('O bucket do Firebase Storage não está configurado.');
+      error.code = 'storage/no-default-bucket';
+      throw error;
+    }
+
+    const token = await auth.currentUser.getIdToken();
+    const uploadUrl =
+      `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucket)}/o`
+      + `?uploadType=media&name=${encodeURIComponent(objectPath)}`;
+    const result = await new File(uri).upload(uploadUrl, {
+      httpMethod: 'POST',
+      uploadType: UploadType.BINARY_CONTENT,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': contentType,
+      },
+    });
+
+    if (result.status < 200 || result.status >= 300) {
+      const error = new Error(`Firebase Storage respondeu ${result.status}: ${result.body}`);
+      error.code = result.status === 401
+        ? 'storage/unauthenticated'
+        : result.status === 403
+          ? 'storage/unauthorized'
+          : result.status === 404
+            ? 'storage/bucket-not-found'
+            : 'storage/unknown';
+      throw error;
+    }
+  }
+
+  return getDownloadURL(storageRef);
+}
+
 export const analytics =
   Platform.OS === 'web'
     ? import('firebase/analytics')
@@ -68,6 +119,7 @@ export function getFirebaseErrorMessage(error) {
     'storage/unauthorized': 'O Firebase Storage recusou o acesso. Confira as regras de armazenamento.',
     'storage/unauthenticated': 'Entre na sua conta para enviar a imagem.',
     'storage/bucket-not-found': 'O bucket do Firebase Storage não foi encontrado. Confira a configuração do projeto.',
+    'storage/no-default-bucket': 'O bucket do Firebase Storage não está configurado neste projeto.',
     'storage/retry-limit-exceeded': 'O upload excedeu o limite de tentativas. Verifique a conexão e tente novamente.',
     'failed-precondition': 'O Firestore não está configurado neste projeto Firebase.',
     'firestore/failed-precondition': 'O Firestore não está configurado neste projeto Firebase.',
@@ -78,6 +130,8 @@ export function getFirebaseErrorMessage(error) {
 
   return (
     messages[error?.code] ||
-    (error?.code ? `Erro do Firebase (${error.code}).` : 'Não foi possível concluir a operação. Tente novamente.')
+    (error?.code
+      ? `Erro do Firebase (${error.code})${error.message ? `: ${error.message}` : '.'}`
+      : 'Não foi possível concluir a operação. Tente novamente.')
   );
 }

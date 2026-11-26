@@ -18,7 +18,7 @@ import MapaMap from './MapaMap';
 
 // Fórmula de Haversine para calcular a distância exata em km entre o GPS e a coordenada do local
 function calcularDistanciaKm(lat1, lon1, lat2, lon2) {
-  if (!lat1 || !lon1 || !lat2 || !lon2) return 999;
+  if (![lat1, lon1, lat2, lon2].every(Number.isFinite)) return 999;
   const R = 6371; // Raio da Terra em km
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
   const dLon = ((lon2 - lon1) * Math.PI) / 180;
@@ -60,47 +60,6 @@ function converterDistanciaEmKm(distancia) {
   return Number.isFinite(numero) ? numero : Number.POSITIVE_INFINITY;
 }
 
-// Gera estabelecimentos de saúde reais/simulados em torno do GPS atual caso a API pública falhe ou fique sem conexão
-function gerarEstabelecimentosFallback(lat, lon, tipoFiltro) {
-  const baseLat = lat || -23.55052;
-  const baseLon = lon || -46.633308;
-
-  const isFarmacia =
-    String(tipoFiltro).toLowerCase().includes('farm') ||
-    String(tipoFiltro).toLowerCase() === 'farmacia' ||
-    String(tipoFiltro).toLowerCase() === 'farmácia';
-
-  const modelos = isFarmacia
-    ? [
-      { nome: 'Drogaria São Paulo', endereco: 'Av. Principal, 450', dLat: 0.0022, dLon: 0.0018 },
-      { nome: 'Droga Raia', endereco: 'Rua do Comércio, 120', dLat: -0.0031, dLon: 0.0025 },
-      { nome: 'Drogasil', endereco: 'Av. Central, 890', dLat: 0.0045, dLon: -0.0032 },
-      { nome: 'Farmácia Preço Popular', endereco: 'Praça Central, 35', dLat: -0.0019, dLon: -0.0021 },
-      { nome: 'Farmácia Pague Menos', endereco: 'Av. das Flores, 1020', dLat: 0.0058, dLon: 0.0041 },
-    ]
-    : [
-      { nome: 'UPA 24h - Pronto Atendimento', endereco: 'Av. da Saúde, s/n', dLat: 0.0035, dLon: -0.0028 },
-      { nome: 'Hospital Municipal / Regional', endereco: 'Rua das Palmeiras, 500', dLat: -0.0052, dLon: 0.0045 },
-      { nome: 'UBS - Posto de Saúde da Família', endereco: 'Rua Esperança, 80', dLat: -0.0021, dLon: -0.0019 },
-      { nome: 'Pronto Socorro Central', endereco: 'Av. Central, 1200', dLat: 0.0069, dLon: 0.0052 },
-      { nome: 'Hospital Santa Casa', endereco: 'Rua da Fraternidade, 310', dLat: 0.0025, dLon: 0.0061 },
-    ];
-
-  return modelos.map((m, idx) => {
-    const itemLat = baseLat + m.dLat;
-    const itemLon = baseLon + m.dLon;
-    return {
-      id: `local-regiao-${isFarmacia ? 'farmacia' : 'hospital'}-${idx}`,
-      nome: m.nome,
-      endereco: m.endereco,
-      distancia: calcularDistancia(baseLat, baseLon, itemLat, itemLon),
-      tipo: isFarmacia ? 'farmacia' : 'hospital',
-      latitude: itemLat,
-      longitude: itemLon,
-    };
-  });
-}
-
 export default function MapaScreen({ onVoltar }) {
   const [busca, setBusca] = useState('');
   const [filtro, setFiltro] = useState('farmacia'); // 'farmacia' ou 'hospital'
@@ -108,22 +67,15 @@ export default function MapaScreen({ onVoltar }) {
   const [rotaAtiva, setRotaAtiva] = useState(null); // Estado da rota calculada
 
   const [userLocation, setUserLocation] = useState(null);
-  const [mapRegion, setMapRegion] = useState({
-    latitude: -23.55052,
-    longitude: -46.633308,
-    latitudeDelta: 0.03,
-    longitudeDelta: 0.03,
-  });
+  const [mapRegion, setMapRegion] = useState(null);
 
   const [loadingLocation, setLoadingLocation] = useState(true);
   const [loadingLocais, setLoadingLocais] = useState(false);
   const [permisaoNegada, setPermissaoNegada] = useState(false);
+  const [erroBuscaLocais, setErroBuscaLocais] = useState(false);
 
-  // 1. Carrega dados imediatamente e atualiza assim que o GPS estiver pronto
+  // 1. Busca somente usando a localização real do dispositivo
   useEffect(() => {
-    // Carrega estabelecimentos imediatos para a região padrão para não deixar a tela vazia
-    buscarLocaisProximos(mapRegion.latitude, mapRegion.longitude, filtro);
-
     (async () => {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
@@ -138,7 +90,7 @@ export default function MapaScreen({ onVoltar }) {
         if (lastKnown?.coords) {
           const { latitude, longitude } = lastKnown.coords;
           setUserLocation({ latitude, longitude });
-          setMapRegion((prev) => ({ ...prev, latitude, longitude }));
+          setMapRegion({ latitude, longitude, latitudeDelta: 0.03, longitudeDelta: 0.03 });
           buscarLocaisProximos(latitude, longitude, filtro);
         }
 
@@ -154,7 +106,7 @@ export default function MapaScreen({ onVoltar }) {
         if (location?.coords) {
           const { latitude, longitude } = location.coords;
           setUserLocation({ latitude, longitude });
-          setMapRegion((prev) => ({ ...prev, latitude, longitude }));
+          setMapRegion({ latitude, longitude, latitudeDelta: 0.03, longitudeDelta: 0.03 });
           buscarLocaisProximos(latitude, longitude, filtro);
         }
       } catch (error) {
@@ -165,10 +117,16 @@ export default function MapaScreen({ onVoltar }) {
     })();
   }, []);
 
-  // 2. Busca locais via APIs oficiais do OpenStreetMap (Nominatim + Overpass) com fallback inteligente
+  // 2. Busca locais reais via OpenStreetMap
   const buscarLocaisProximos = async (lat, lon, tipoFiltro) => {
-    if (!lat || !lon) return;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      setLocais([]);
+      setErroBuscaLocais(true);
+      setLoadingLocais(false);
+      return;
+    }
     setLoadingLocais(true);
+    setErroBuscaLocais(false);
 
     const isFarmacia = String(tipoFiltro).toLowerCase().includes('farm');
     let sucesso = false;
@@ -225,7 +183,7 @@ export default function MapaScreen({ onVoltar }) {
               };
             })
             // Descarta qualquer resultado fora do raio local de 12km (eliminando qualquer risco de locais distantes)
-            .filter((i) => i.latitude && i.longitude && calcularDistanciaKm(lat, lon, i.latitude, i.longitude) <= 12);
+            .filter((i) => Number.isFinite(i.latitude) && Number.isFinite(i.longitude) && calcularDistanciaKm(lat, lon, i.latitude, i.longitude) <= 12);
 
           if (resultados.length > 0) {
             setLocais(resultados.sort((a, b) => converterDistanciaEmKm(a.distancia) - converterDistanciaEmKm(b.distancia)));
@@ -288,7 +246,7 @@ export default function MapaScreen({ onVoltar }) {
                   longitude: itemLon,
                 };
               })
-              .filter((item) => item.latitude && item.longitude && calcularDistanciaKm(lat, lon, item.latitude, item.longitude) <= 12);
+              .filter((item) => Number.isFinite(item.latitude) && Number.isFinite(item.longitude) && calcularDistanciaKm(lat, lon, item.latitude, item.longitude) <= 12);
 
             if (resultados.length > 0) {
               setLocais(resultados.sort((a, b) => converterDistanciaEmKm(a.distancia) - converterDistanciaEmKm(b.distancia)));
@@ -302,12 +260,10 @@ export default function MapaScreen({ onVoltar }) {
       }
     }
 
-    // C) Se a rede falhar ou não encontrar registros, carrega os locais da região em torno do GPS
+    // Não apresenta locais simulados como se fossem estabelecimentos reais.
     if (!sucesso) {
-      const fallbackList = gerarEstabelecimentosFallback(lat, lon, tipoFiltro).sort(
-        (a, b) => converterDistanciaEmKm(a.distancia) - converterDistanciaEmKm(b.distancia)
-      );
-      setLocais(fallbackList);
+      setLocais([]);
+      setErroBuscaLocais(true);
     }
 
     setLoadingLocais(false);
@@ -316,9 +272,12 @@ export default function MapaScreen({ onVoltar }) {
   // Troca de filtro (Farmácias <-> Hospitais)
   const handleTrocarFiltro = (novoFiltro) => {
     setFiltro(novoFiltro);
-    const targetLat = userLocation?.latitude || mapRegion.latitude || -23.55052;
-    const targetLon = userLocation?.longitude || mapRegion.longitude || -46.633308;
-    buscarLocaisProximos(targetLat, targetLon, novoFiltro);
+    const location = userLocation || mapRegion;
+    if (location) buscarLocaisProximos(location.latitude, location.longitude, novoFiltro);
+    else {
+      setLocais([]);
+      setErroBuscaLocais(true);
+    }
   };
 
   // Filtra locais na barra de pesquisa por nome ou endereço e mantém a ordem crescente pela distância
@@ -334,8 +293,13 @@ export default function MapaScreen({ onVoltar }) {
   const tracarRota = async (destino) => {
     if (!destino) return;
 
-    const latOrig = userLocation?.latitude || mapRegion.latitude || -23.55052;
-    const lonOrig = userLocation?.longitude || mapRegion.longitude || -46.633308;
+    const origin = userLocation || mapRegion;
+    if (!origin) {
+      Alert.alert('Localização necessária', 'Ative a localização do dispositivo para calcular uma rota.');
+      return;
+    }
+    const latOrig = origin.latitude;
+    const lonOrig = origin.longitude;
     const latDest = destino.latitude;
     const lonDest = destino.longitude;
 
@@ -348,8 +312,8 @@ export default function MapaScreen({ onVoltar }) {
     });
 
     let coordinates = null;
-    let distanciaFormatada = calcularDistancia(latOrig, lonOrig, latDest, lonDest);
-    let tempoFormatado = 'Poucos minutos';
+    let distanciaFormatada = 'Indisponível';
+    let tempoFormatado = 'Indisponível';
 
     try {
       const osrmEndpoints = [
@@ -381,17 +345,6 @@ export default function MapaScreen({ onVoltar }) {
       }
     } catch (e) { }
 
-    // Fallback: se a API de trânsito demorar, traça o caminho direto
-    if (!coordinates) {
-      coordinates = [
-        [lonOrig, latOrig],
-        [lonDest, latDest],
-      ];
-      const distKm = calcularDistanciaKm(latOrig, lonOrig, latDest, lonDest);
-      const minEstimado = Math.max(1, Math.round((distKm / 30) * 60));
-      tempoFormatado = `~${minEstimado} min`;
-    }
-
     setRotaAtiva({
       destino,
       coordinates,
@@ -409,12 +362,12 @@ export default function MapaScreen({ onVoltar }) {
   const abrirNoGPS = (item) => {
     const latDest = item.latitude;
     const lonDest = item.longitude;
-    const latOrig = userLocation?.latitude || '';
-    const lonOrig = userLocation?.longitude || '';
+    const latOrig = userLocation?.latitude;
+    const lonOrig = userLocation?.longitude;
 
     // Rota padrão do OpenStreetMap (OSRM)
     const osmRouteUrl =
-      latOrig && lonOrig
+      Number.isFinite(latOrig) && Number.isFinite(lonOrig)
         ? `https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=${latOrig}%2C${lonOrig}%3B${latDest}%2C${lonDest}`
         : `https://www.openstreetmap.org/?mlat=${latDest}&mlon=${lonDest}#map=17/${latDest}/${lonDest}`;
 
@@ -507,7 +460,13 @@ export default function MapaScreen({ onVoltar }) {
           ))
         ) : (
           <Text style={styles.emptyText}>
-            {loadingLocation ? 'Buscando dados...' : 'Nenhum local encontrado próximo a você.'}
+            {loadingLocation
+              ? 'Buscando dados...'
+              : permisaoNegada
+                ? 'Permita o acesso à localização para buscar estabelecimentos próximos.'
+                : erroBuscaLocais
+                  ? 'Não foi possível obter locais reais. Verifique a conexão e tente novamente.'
+                  : 'Nenhum local encontrado próximo a você.'}
           </Text>
         )}
       </ScrollView>

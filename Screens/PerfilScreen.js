@@ -13,9 +13,8 @@ import TextInput from './AppTextInput';
 import * as ImagePicker from 'expo-image-picker';
 import { updateProfile } from 'firebase/auth';
 import { doc, updateDoc, deleteDoc } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { COLORS, FONTS, SPACING } from '../theme';
-import { db, auth, storage, getFirebaseErrorMessage } from '../firebase';
+import { db, auth, uploadImageToStorage, getFirebaseErrorMessage } from '../firebase';
 
 export default function PerfilScreen({
   userProfile = {},
@@ -70,14 +69,11 @@ export default function PerfilScreen({
     setEnviandoFoto(true);
 
     try {
-      const response = await fetch(uri);
-      const blob = await response.blob();
-      const storageRef = ref(storage, `perfis/${userId}.jpg`);
-
-      await uploadBytes(storageRef, blob, {
-        contentType: mimeType || blob.type || 'image/jpeg',
-      });
-      const downloadUrl = await getDownloadURL(storageRef);
+      const downloadUrl = await uploadImageToStorage(
+        uri,
+        `perfis/${userId}.jpg`,
+        mimeType || 'image/jpeg'
+      );
 
       await updateDoc(doc(db, 'users', userId), { fotoUrl: downloadUrl });
       setFotoUrl(downloadUrl);

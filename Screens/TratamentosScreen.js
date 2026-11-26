@@ -187,10 +187,13 @@ export default function TratamentosScreen({ userId, zeladoNome = null, onVoltar 
           confirmado: true,
           dataConfirmacao: new Date().toISOString(),
         });
+      } else {
+        throw new Error('Usuário ou tratamento ausente.');
       }
       Alert.alert('Presença Confirmada', `Presença em "${item.titulo}" registrada com sucesso.`);
     } catch (e) {
-      Alert.alert('Presença Confirmada', 'Presença registrada.');
+      console.error('Falha ao registrar comparecimento:', e);
+      Alert.alert('Erro', 'Não foi possível registrar a presença. Tente novamente.');
     }
   };
 

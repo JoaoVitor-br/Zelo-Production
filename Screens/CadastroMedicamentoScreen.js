@@ -9,11 +9,11 @@ import {
   Image,
   Alert,
   ActivityIndicator,
+  Platform,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { COLORS, FONTS, SPACING } from '../theme';
-import { db, storage, getFirebaseErrorMessage } from '../firebase';
+import { db, uploadImageToStorage, getFirebaseErrorMessage } from '../firebase';
 import { collection, addDoc, updateDoc, deleteDoc, doc, serverTimestamp } from 'firebase/firestore';
 import { agendarAlarmeMedicamento } from './NotificationService';
 
@@ -96,18 +96,12 @@ export default function CadastroMedicamentoScreen({
 
     setEnviandoImagem(true);
     try {
-      const response = await fetch(uri);
-      const blob = await response.blob();
       const nomeArquivo = medicamentoSelecionado?.id || `${Date.now()}`;
-      const storageRef = ref(
-        storage,
-        `medicamentos/${userId}/${nomeArquivo}.jpg`
+      const downloadUrl = await uploadImageToStorage(
+        uri,
+        `medicamentos/${userId}/${nomeArquivo}.jpg`,
+        mimeType || 'image/jpeg'
       );
-
-      await uploadBytes(storageRef, blob, {
-        contentType: mimeType || blob.type || 'image/jpeg',
-      });
-      const downloadUrl = await getDownloadURL(storageRef);
       setImagem(downloadUrl);
       Alert.alert('Sucesso', 'Imagem selecionada com sucesso!');
     } catch (error) {
@@ -223,28 +217,32 @@ export default function CadastroMedicamentoScreen({
             ...medData,
             updatedAt: serverTimestamp(),
           });
-          if (!isGerenciandoZelado) {
-            await agendarAlarmeMedicamento({ id: medicamentoSelecionado.id, ...medData });
+          if (!isGerenciandoZelado && Platform.OS !== 'web') {
+            await agendarAlarmeMedicamento({ id: medicamentoSelecionado.id, ...medData }, userId);
           }
           Alert.alert(
             'Sucesso',
             isGerenciandoZelado
               ? 'Medicamento atualizado e enviado para o dispositivo do zelado!'
-              : 'Medicamento atualizado com sucesso!'
+              : Platform.OS === 'web'
+                ? 'Medicamento atualizado. Lembretes estão disponíveis no aplicativo móvel.'
+                : 'Medicamento atualizado com sucesso!'
           );
         } else {
           const docRef = await addDoc(collection(db, 'users', userId, 'medicamentos'), {
             ...medData,
             createdAt: serverTimestamp(),
           });
-          if (!isGerenciandoZelado) {
-            await agendarAlarmeMedicamento({ id: docRef.id, ...medData });
+          if (!isGerenciandoZelado && Platform.OS !== 'web') {
+            await agendarAlarmeMedicamento({ id: docRef.id, ...medData }, userId);
           }
           Alert.alert(
             'Sucesso',
             isGerenciandoZelado
               ? 'Medicamento agendado! O zelado já recebeu na rotina e o alarme foi ativado no aparelho dele.'
-              : 'Medicamento e alarme agendados com sucesso!'
+              : Platform.OS === 'web'
+                ? 'Medicamento salvo. Lembretes estão disponíveis no aplicativo móvel.'
+                : 'Medicamento e alarme agendados com sucesso!'
           );
         }
       }

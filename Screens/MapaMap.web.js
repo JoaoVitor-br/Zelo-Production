@@ -13,31 +13,46 @@ export default function MapaMap({
 }) {
   const iframeRef = useRef(null);
 
-  const lat = region?.latitude || -23.55052;
-  const lon = region?.longitude || -46.633308;
+  const hasUserLocation =
+    Number.isFinite(region?.latitude) && Number.isFinite(region?.longitude);
+  const lat = hasUserLocation ? region.latitude : 0;
+  const lon = hasUserLocation ? region.longitude : 0;
+  const initialLocations = JSON.stringify(locations || []).replace(/</g, '\\u003c');
+  const initialRoute = JSON.stringify(routeCoordinates || null).replace(/</g, '\\u003c');
 
   useEffect(() => {
-    if (iframeRef.current && iframeRef.current.contentWindow) {
-      iframeRef.current.contentWindow.postMessage(
-        JSON.stringify({ type: 'UPDATE_LOCATIONS', lat, lon, locations, routeCoordinates }),
-        '*'
-      );
-    }
+    const frame = iframeRef.current?.contentWindow;
+    if (!frame) return;
+    frame.postMessage(
+      JSON.stringify({
+        type: 'UPDATE_LOCATIONS',
+        lat,
+        lon,
+        hasUserLocation,
+        locations: locations || [],
+        routeCoordinates: routeCoordinates || null,
+      }),
+      window.location.origin
+    );
   }, [lat, lon, locations, routeCoordinates]);
 
   useEffect(() => {
     const handleWindowMsg = (event) => {
+      if (event.source !== iframeRef.current?.contentWindow) return;
       try {
-        const data = JSON.parse(event.data);
-        if (data.type === 'SELECT_LOCATION' && data.location) {
-          onOpenRoute(data.location);
+        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (data?.type === 'SELECT_LOCATION' && data.locationId != null) {
+          const location = locations.find((item) => item.id === data.locationId);
+          if (location) onOpenRoute(location);
         }
-      } catch (e) {}
+      } catch (error) {
+        console.error('Mensagem inválida recebida do mapa:', error);
+      }
     };
 
     window.addEventListener('message', handleWindowMsg);
     return () => window.removeEventListener('message', handleWindowMsg);
-  }, [onOpenRoute]);
+  }, [locations, onOpenRoute]);
 
   const htmlContent = `
 <!DOCTYPE html>
@@ -78,6 +93,8 @@ export default function MapaMap({
     .popup-sub { font-size: 12px; color: #64748B; margin-bottom: 8px; }
     .popup-btn {
       display: block;
+      width: 100%;
+      border: 0;
       background: #0084C8;
       color: white;
       text-align: center;
@@ -93,12 +110,13 @@ export default function MapaMap({
 <body>
   <div id="map"></div>
   <script>
-    var map = L.map('map', { zoomControl: true }).setView([${lat}, ${lon}], 14);
+    var hasUserLocation = ${hasUserLocation};
+    var map = L.map('map', { zoomControl: true }).setView([${lat}, ${lon}], hasUserLocation ? 14 : 2);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
 
-    var userMarker = L.marker([${lat}, ${lon}], {
+    var userMarker = hasUserLocation ? L.marker([${lat}, ${lon}], {
       icon: L.divIcon({ className: '', html: '<div class="pin-user"></div>', iconSize: [18, 18], iconAnchor: [9, 9] })
-    }).addTo(map);
+    }).addTo(map) : null;
 
     var markersLayer = L.layerGroup().addTo(map);
     var routeLayer = null;
@@ -120,24 +138,43 @@ export default function MapaMap({
       map.fitBounds(routeLayer.getBounds(), { padding: [35, 35] });
     }
 
-    function renderLocs(newLat, newLon, locs, rCoords) {
-      if (newLat && newLon && !routeLayer) {
+    function renderLocs(newLat, newLon, locs, rCoords, hasLocation) {
+      if (hasLocation && Number.isFinite(newLat) && Number.isFinite(newLon)) {
+        if (!userMarker) {
+          userMarker = L.marker([newLat, newLon], {
+            icon: L.divIcon({ className: '', html: '<div class="pin-user"></div>', iconSize: [18, 18], iconAnchor: [9, 9] })
+          }).addTo(map);
+        } else {
+          userMarker.setLatLng([newLat, newLon]);
+        }
+      }
+      if (hasLocation && userMarker && Number.isFinite(newLat) && Number.isFinite(newLon) && !routeLayer) {
         map.setView([newLat, newLon], map.getZoom());
-        userMarker.setLatLng([newLat, newLon]);
       }
       markersLayer.clearLayers();
       if (locs && locs.length > 0) {
         locs.forEach(function(item) {
-          if (!item.latitude || !item.longitude) return;
+          if (!Number.isFinite(item.latitude) || !Number.isFinite(item.longitude)) return;
           var isFarm = (item.tipo === 'farmacia');
           var iconHtml = '<div class="custom-pin ' + (isFarm ? 'pin-farmacia' : 'pin-hospital') + '">' + (isFarm ? '💊' : '🏥') + '</div>';
           var customIcon = L.divIcon({ className: '', html: iconHtml, iconSize: [28, 28], iconAnchor: [14, 14] });
           var marker = L.marker([item.latitude, item.longitude], { icon: customIcon });
-          var popupContent = '<div class="popup-box">' +
-            '<div class="popup-title">' + item.nome + '</div>' +
-            '<div class="popup-sub">' + item.endereco + ' • ' + item.distancia + '</div>' +
-            '<a class="popup-btn" onclick="window.parent.postMessage(JSON.stringify({ type: \\'SELECT_LOCATION\\', location: ' + JSON.stringify(item).replace(/"/g, '\\"') + ' }), \\'*\\')">Traçar Rota no App</a>' +
-            '</div>';
+          var popupContent = document.createElement('div');
+          popupContent.className = 'popup-box';
+          var title = document.createElement('div');
+          title.className = 'popup-title';
+          title.textContent = item.nome || '';
+          var subtitle = document.createElement('div');
+          subtitle.className = 'popup-sub';
+          subtitle.textContent = (item.endereco || '') + ' • ' + (item.distancia || '');
+          var button = document.createElement('button');
+          button.className = 'popup-btn';
+          button.type = 'button';
+          button.textContent = 'Traçar Rota no App';
+          button.addEventListener('click', function() {
+            window.parent.postMessage(JSON.stringify({ type: 'SELECT_LOCATION', locationId: item.id }), window.location.origin);
+          });
+          popupContent.append(title, subtitle, button);
           marker.bindPopup(popupContent);
           markersLayer.addLayer(marker);
         });
@@ -147,15 +184,18 @@ export default function MapaMap({
       }
     }
 
-    renderLocs(${lat}, ${lon}, ${JSON.stringify(locations || [])}, ${JSON.stringify(routeCoordinates || null)});
+    renderLocs(${lat}, ${lon}, ${initialLocations}, ${initialRoute}, ${hasUserLocation});
 
     window.addEventListener('message', function(event) {
+      if (event.source !== window.parent || event.origin !== window.location.origin) return;
       try {
-        var d = JSON.parse(event.data);
+        var d = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
         if (d.type === 'UPDATE_LOCATIONS') {
-          renderLocs(d.lat, d.lon, d.locations, d.routeCoordinates);
+          renderLocs(d.lat, d.lon, d.locations, d.routeCoordinates, d.hasUserLocation);
         }
-      } catch(e) {}
+      } catch(error) {
+        console.error('Atualização de mapa inválida:', error);
+      }
     });
   </script>
 </body>

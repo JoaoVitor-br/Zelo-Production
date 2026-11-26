@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { View, StyleSheet, StatusBar } from 'react-native';
+import { Alert, Platform, View, StyleSheet, StatusBar } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { doc, getDoc, collection, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, collection, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
 import * as Notifications from 'expo-notifications';
 
 import { auth, db } from './firebase';
@@ -62,12 +62,18 @@ export default function App() {
   const [tratamentosDoUsuarioId, setTratamentosDoUsuarioId] = useState(null);
   const [medicamentoSelecionado, setMedicamentoSelecionado] = useState(null);
   const medicamentosRef = useRef([]);
+  const activeTargetUserIdRef = useRef(null);
+  const erroAlarmeAvisadoRef = useRef(false);
 
   // Controle do Alarme de Confirmar Dose Ativo (RF010, RF015)
   const [modalIngetaoVisible, setModalIngestaoVisible] = useState(false);
   const [medicamentoParaConfirmar, setMedicamentoParaConfirmar] = useState(null);
+  const [medicamentoUsuarioId, setMedicamentoUsuarioId] = useState(null);
 
   const activeTargetUserId = zeladoSelecionado?.uid || zeladoSelecionado?.id || user?.uid;
+  useEffect(() => {
+    activeTargetUserIdRef.current = activeTargetUserId;
+  }, [activeTargetUserId]);
   const isGerenciandoZelado = Boolean(
     zeladoSelecionado && activeTargetUserId && activeTargetUserId !== user?.uid
   );
@@ -194,8 +200,17 @@ export default function App() {
     if (!user || activeTargetUserId !== user.uid) return;
     if (medicamentosDoUsuarioId !== user.uid || tratamentosDoUsuarioId !== user.uid) return;
 
-    sincronizarAlarmesLocais(medicamentosVisiveis, tratamentosVisiveis).catch((error) => {
+    sincronizarAlarmesLocais(medicamentosVisiveis, tratamentosVisiveis, user.uid).catch((error) => {
       console.error('Falha ao sincronizar alarmes locais:', error);
+      if (!erroAlarmeAvisadoRef.current) {
+        erroAlarmeAvisadoRef.current = true;
+        Alert.alert(
+          'Alarmes não configurados',
+          Platform.OS === 'android'
+            ? 'Ative as notificações. No Android 12 ou superior, habilite também "Alarmes e lembretes" nas configurações do app.'
+            : 'Ative as notificações nas configurações do dispositivo.'
+        );
+      }
     });
   }, [
     user,
@@ -211,12 +226,40 @@ export default function App() {
   }, [medicamentosVisiveis]);
 
   useEffect(() => {
-    const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
-      const medId = response.notification.request.content.data?.medicamentoId;
+    const subscription = Notifications.addNotificationResponseReceivedListener(async (response) => {
+      const notificationData = response.notification.request.content.data || {};
+      const medId = notificationData.medicamentoId;
       if (medId) {
-        const medEncontrado = medicamentosRef.current.find((m) => m.id === medId);
-        if (medEncontrado) {
+        const targetUserId = notificationData.userId || activeTargetUserIdRef.current;
+        let medEncontrado = medicamentosRef.current.find((m) => m.id === medId);
+        if (!medEncontrado && targetUserId) {
+          try {
+            const medicationSnapshot = await getDoc(
+              doc(db, 'users', targetUserId, 'medicamentos', medId)
+            );
+            if (medicationSnapshot.exists()) {
+              medEncontrado = { id: medicationSnapshot.id, ...medicationSnapshot.data() };
+            }
+          } catch (error) {
+            console.error('Falha ao carregar medicamento da notificação:', error);
+          }
+        }
+        const confirmadoDepoisDoAlerta =
+          notificationData.tipo === 'INGESTAO_PENDENTE'
+          && medEncontrado?.ultimaIngestao
+          && new Date(medEncontrado.ultimaIngestao).getTime() >= notificationData.agendadoEm;
+        if (medEncontrado && !confirmadoDepoisDoAlerta) {
+          if (notificationData.tipo === 'INGESTAO_PENDENTE' && targetUserId && notificationData.alertaId) {
+            setDoc(doc(db, 'users', targetUserId, 'anotacoes', notificationData.alertaId), {
+              titulo: '⚠️ ALERTA: Medicação Não Confirmada',
+              descricao: `O usuário não confirmou a ingestão do medicamento "${medEncontrado.nome}" dentro do prazo limite de 10 minutos.`,
+              createdAt: serverTimestamp(),
+            }, { merge: true }).catch((error) => {
+              console.error('Falha ao registrar alerta de dose não confirmada:', error);
+            });
+          }
           setMedicamentoParaConfirmar(medEncontrado);
+          setMedicamentoUsuarioId(targetUserId);
           setModalIngestaoVisible(true);
         }
       }
@@ -278,9 +321,15 @@ export default function App() {
         <ConfirmacaoIngestaoModal
           visible={modalIngetaoVisible}
           medicamento={medicamentoParaConfirmar}
-          userId={activeTargetUserId}
-          onClose={() => setModalIngestaoVisible(false)}
-          onConfirmado={() => setModalIngestaoVisible(false)}
+          userId={medicamentoUsuarioId || activeTargetUserId}
+          onClose={() => {
+            setModalIngestaoVisible(false);
+            setMedicamentoUsuarioId(null);
+          }}
+          onConfirmado={() => {
+            setModalIngestaoVisible(false);
+            setMedicamentoUsuarioId(null);
+          }}
         />
 
         <NavegacaoModal

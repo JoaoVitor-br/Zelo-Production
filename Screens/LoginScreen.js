@@ -158,22 +158,6 @@ export default function LoginScreen({
               >
                 <Text style={styles.secondaryButtonText}>Cadastrar</Text>
               </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.googleButton, googleLoading && styles.buttonDisabled]}
-                activeOpacity={0.8}
-                onPress={handleGoogleLogin}
-                disabled={googleLoading}
-              >
-                {googleLoading ? (
-                  <ActivityIndicator color={COLORS.primaryBlue} />
-                ) : (
-                  <>
-                    <Text style={styles.googleMark}>G</Text>
-                    <Text style={styles.googleButtonText}>Entrar com o Google</Text>
-                  </>
-                )}
-              </TouchableOpacity>
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
