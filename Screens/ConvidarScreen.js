@@ -75,6 +75,14 @@ export default function ConvidarScreen({
       return;
     }
 
+    if (!/^[a-z0-9]{16}$/i.test(entrada)) {
+      Alert.alert(
+        'Código inválido',
+        'O código de pareamento deve conter exatamente 16 letras ou números.'
+      );
+      return;
+    }
+
     if (!currentUserId) {
       Alert.alert('Erro', 'Você precisa estar autenticado para conectar uma conta.');
       return;
